@@ -57,6 +57,16 @@
         </ng-container>
     </ng-container>
 
+    <!-- Selection rectangle (left-drag) -->
+    <svg:rect *ngIf="selecting && selectionRect && !preview"
+        class="selection-rect"
+        [attr.x]="selectionRect.x"
+        [attr.y]="selectionRect.y"
+        [attr.width]="selectionRect.w"
+        [attr.height]="selectionRect.h"
+        [attr.stroke-width]="strokeWidth * 0.01"
+    />
+
     <ng-container *ngIf="!preview">
         <ng-container *ngFor="let im of images">
             <svg:image 
@@ -96,6 +106,12 @@
             [attr.stroke-width]="strokeWidth"
             class="hovered" />
 
+        <!-- Render selected items (multi-selection) -->
+        <svg:path *ngFor="let idx of selectedIndices"
+            [attr.d]="getPathString(idx)"
+            [attr.stroke-width]="strokeWidth"
+            class="selected" />
+
         <svg:path *ngIf="focusedItem  && !preview"
             [attr.d]="focusedItem.asStandaloneString()"
             [attr.stroke-width]="strokeWidth"
@@ -108,8 +124,8 @@
                 [attr.cx]="loc.x"
                 [attr.cy]="loc.y"
                 [attr.r]="3*strokeWidth"
-                (mousedown)="startDrag(loc);$event.stopPropagation()"
-                (touchstart)="startDrag(loc);$event.preventDefault();$event.stopPropagation()"
+                (mousedown)="startDrag(loc,$event);$event.stopPropagation()"
+                (touchstart)="startDrag(loc,$event);$event.preventDefault();$event.stopPropagation()"
                 [attr.stroke-width]="12*strokeWidth"
                 (mouseenter)="hoveredItem=loc.itemReference; $event.stopPropagation()"
                 (mouseleave)="hoveredItem=null" 
@@ -126,8 +142,8 @@
                 [attr.cx]="loc.x"
                 [attr.cy]="loc.y"
                 [attr.r]="3*strokeWidth"
-                (mousedown)="startDrag(loc);$event.stopPropagation()"
-                (touchstart)="startDrag(loc);$event.preventDefault();$event.stopPropagation()"
+                (mousedown)="startDrag(loc,$event);$event.stopPropagation()"
+                (touchstart)="startDrag(loc,$event);$event.preventDefault();$event.stopPropagation()"
                 [attr.stroke-width]="12*strokeWidth"
                 (mouseenter)="hoveredItem=loc.itemReference;  $event.stopPropagation()"
                 (mouseleave)="hoveredItem=null" 

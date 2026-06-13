@@ -44,6 +44,7 @@ export class ConfigService {
   @save() minifyOutput = false;
   @save() snapToGrid = true;
   @save() decimalPrecision = 3;
+  @save() gridStep = 1;
 }
 
 

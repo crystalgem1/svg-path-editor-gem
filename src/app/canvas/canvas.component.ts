@@ -47,11 +47,18 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
   @Input() images: Image[] = [];
   @Input() editImages = true;
 
+  // Allow overriding grid step from parent
+  @Input() gridStep?: number;
+
+  // Expose selection to parent
+  @Input() selectedIndices: number[] = [];
+  @Output() selectedIndicesChange = new EventEmitter<number[]>();
+
   @Output() afterModelChange = new EventEmitter<void>();
   @Output() dragging = new EventEmitter<boolean>();
   @Output() viewPort = new EventEmitter<{x: number, y: number, w: number, h: number | null, force?: boolean}>();
   @Output() hoverPosition = new EventEmitter<{x: number, y: number} | undefined>();
-	@Output() cursorPosition = new EventEmitter<Point & {decimals?: number} | undefined>();
+  @Output() cursorPosition = new EventEmitter<Point & {decimals?: number} | undefined>();
 
   _canvasWidth = 0;
   @Output() canvasWidthChange = new EventEmitter<number>();
@@ -85,13 +92,23 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
   yGridSecondary: number[] = [];
   gridLabelStep = 1;
 
+  // Selection state
+  selecting = false;
+  selectionStart?: MouseEvent | TouchEvent;
+  selectionRect?: { x: number; y: number; w: number; h: number };
+
+  // Dragging selected items
+  draggingSelection = false;
+  selectionOriginalValues: Map<number, number[]> = new Map();
+  selectionDragStart?: { x: number; y: number };
+
   // Utility functions
   min = Math.min;
   abs = Math.abs;
   trackByIndex = (idx: number, _: unknown) => idx;
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['viewPortX'] || changes['viewPortY'] || changes['viewPortWidth'] || changes['viewPortHeight'] || changes['showTicks']) {
+    if (changes['viewPortX'] || changes['viewPortY'] || changes['viewPortWidth'] || changes['viewPortHeight'] || changes['showTicks'] || changes['gridStep']) {
       this.refreshGrid();
     }
     if (changes['draggedPoint'] && changes['draggedPoint'].currentValue) {
@@ -179,9 +196,15 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
     const raw = this.canvasWidth > 0 ? minPx * this.viewPortWidth / this.canvasWidth  : 1;
     const e = Math.ceil(Math.log10(Math.max(raw, 1e-10)));
 
-    let step = Math.pow(10, Math.max(e, -4));
-    if(!this.showTicks) {
-      step = Math.max(step, 1);
+    // Allow parent to override grid step
+    let step: number;
+    if (this.gridStep && this.gridStep > 0) {
+      step = this.gridStep;
+    } else {
+      step = Math.pow(10, Math.max(e, -4));
+      if(!this.showTicks) {
+        step = Math.max(step, 1);
+      }
     }
     const xStart = Math.floor(this.viewPortX / step) * step;
     const xCount = Math.ceil(this.viewPortWidth / step) + 2;
@@ -253,7 +276,7 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
     this.viewPort.emit({x, y, w, h});
   }
 
-  startDrag(item: SvgPoint) {
+  startDrag(item: SvgPoint, evt?: MouseEvent | TouchEvent) {
     if (item !== this.draggedPoint) {
       this.dragWithoutClick = false;
     }
@@ -264,11 +287,67 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
     if (item.itemReference.getType().toLowerCase() === 'z') {
       return;
     }
+
+    const idx = this.parsedPath ? this.parsedPath.path.indexOf(item.itemReference) : -1;
+
+    // If clicking on an item that is already in selection with left button, start moving the whole selection
+    if (this.selectedIndices && idx >= 0 && this.selectedIndices.indexOf(idx) >= 0) {
+      // if event indicates middle button, handled elsewhere; for left-button start group drag too
+      this.draggingSelection = true;
+      this.dragging.emit(true);
+      this.selectionOriginalValues.clear();
+      this.selectedIndices.forEach(i => {
+        this.selectionOriginalValues.set(i, this.parsedPath!.path[i].values.slice());
+      });
+      // use event position as start if provided
+      this.selectionDragStart = evt ? this.eventToLocation(evt) : undefined;
+      this.draggedEvt = evt || null;
+      this.focusedItem = item.itemReference;
+      return;
+    }
+
+    // selecting a single item via clicking clears multi-selection
+    this.selectedIndices = [];
+    this.selectedIndicesChange.emit(this.selectedIndices);
     this.focusedItem = item.itemReference;
     this.draggedPoint = item;
   }
 
   startDragCanvas(event: MouseEvent | TouchEvent) {
+    // Distinguish left-drag (selection), middle-drag (move selection or pan), otherwise pan
+    if (event instanceof MouseEvent) {
+      // Left button -> start selection rectangle
+      if (event.button === 0) {
+        this.selecting = true;
+        this.selectionStart = event;
+        const pt = this.eventToLocation(event);
+        this.selectionRect = { x: pt.x, y: pt.y, w: 0, h: 0 };
+        this.dragWithoutClick = false;
+        this.wasCanvasDragged = false;
+        event.stopPropagation();
+        return;
+      }
+
+      // Middle button -> if something is selected, start moving selection, otherwise start panning
+      if (event.button === 1) {
+        if (this.selectedIndices && this.selectedIndices.length > 0 && this.parsedPath) {
+          this.draggingSelection = true;
+          this.dragging.emit(true);
+          this.selectionOriginalValues.clear();
+          this.selectedIndices.forEach(idx => {
+            // store a copy of original values
+            this.selectionOriginalValues.set(idx, this.parsedPath!.path[idx].values.slice());
+          });
+          this.selectionDragStart = this.eventToLocation(event);
+          this.draggedEvt = event;
+          event.stopPropagation();
+          return;
+        }
+        // else fallthrough to panning
+      }
+    }
+
+    // Default behaviour (pan) or touch
     this.draggedEvt = event;
     this.wasCanvasDragged = false;
     this.dragWithoutClick = false;
@@ -283,18 +362,34 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
   }
 
   stopDrag() {
+    // flush any pending drag
     if (this.draggedPoint && this.draggedEvt) {
       this.drag(this.draggedEvt);
     }
+
+    // End selection drag (moving selected items)
+    if (this.draggingSelection) {
+      this.draggingSelection = false;
+      this.selectionOriginalValues.clear();
+      this.selectionDragStart = undefined;
+    }
+
     this.dragging.emit(false);
 
-    if (!this.draggedPoint && !this.wasCanvasDragged) {
+    if (!this.draggedPoint && !this.wasCanvasDragged && !this.selecting) {
       // unselect action
       this.focusedItem = null;
       this.setCursorPosition(undefined);
     }
     if (!this.draggedImage && !this.wasCanvasDragged) {
       this.focusedImage = null;
+    }
+
+    // clear selection rectangle if any
+    if (this.selecting) {
+      this.selecting = false;
+      this.selectionStart = undefined;
+      // selectionRect already finalized in drag -> leave selectedIndices as-is
     }
 
     this.draggedPoint = null;
@@ -308,6 +403,92 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
     const pt = this.eventToLocation(event);
     this.hoverPosition.emit(pt);
 
+    // If we are drawing a selection rectangle (left-drag)
+    if (this.selecting && this.selectionStart && this.selectionRect) {
+      const start = this.eventToLocation(this.selectionStart);
+      const x1 = Math.min(start.x, pt.x);
+      const x2 = Math.max(start.x, pt.x);
+      const y1 = Math.min(start.y, pt.y);
+      const y2 = Math.max(start.y, pt.y);
+      this.selectionRect = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+      // compute selected items: any item whose target or control point lies within box
+      const selectedSet = new Set<number>();
+      if (this.parsedPath) {
+        this.parsedPath.path.forEach((item, idx) => {
+          const t = item.targetLocation();
+          if (t.x >= x1 && t.x <= x2 && t.y >= y1 && t.y <= y2) {
+            selectedSet.add(idx);
+          }
+        });
+        // control points
+        this.controlPoints.forEach(cp => {
+          const it = this.parsedPath!.path.indexOf(cp.itemReference);
+          if (cp.x >= x1 && cp.x <= x2 && cp.y >= y1 && cp.y <= y2) {
+            if (it >= 0) selectedSet.add(it);
+          }
+        });
+      }
+      this.selectedIndices = Array.from(selectedSet).sort((a,b)=>a-b);
+      this.selectedIndicesChange.emit(this.selectedIndices);
+      event.stopPropagation();
+      return;
+    }
+
+    // If moving a selection (middle-drag)
+    if (this.draggingSelection && this.selectionDragStart && this.parsedPath) {
+      // if mouse button released (some browsers) stop
+      if (!this.dragWithoutClick && event instanceof MouseEvent && event.buttons === 0) {
+        this.stopDrag();
+        return;
+      }
+
+      event.stopPropagation();
+      // compute raw delta
+      const rawDx = pt.x - this.selectionDragStart.x;
+      const rawDy = pt.y - this.selectionDragStart.y;
+
+      // determine grid snapping
+      let gridStep = 0;
+      if (this.xGrid.length > 1) {
+        gridStep = Math.abs(this.xGrid[1] - this.xGrid[0]);
+      } else if (this.viewPortWidth) {
+        gridStep = this.viewPortWidth / 10;
+      }
+
+      // modifiers: alt -> no snap; shift -> 10% grid; ctrl -> 1/3 grid; default -> grid
+      let snapSize = gridStep;
+      if (event instanceof MouseEvent) {
+        if (event.altKey) snapSize = 0;
+        else if (event.shiftKey) snapSize = gridStep * 0.1;
+        else if (event.ctrlKey) snapSize = gridStep / 3;
+      }
+
+      let dx = rawDx;
+      let dy = rawDy;
+      if (snapSize && snapSize > 0) {
+        dx = Math.round(rawDx / snapSize) * snapSize;
+        dy = Math.round(rawDy / snapSize) * snapSize;
+      }
+
+      // apply move to selected items using stored original values
+      this.selectedIndices.forEach(idx => {
+        const orig = this.selectionOriginalValues.get(idx);
+        if (!orig) return;
+        // reset values to original copy
+        this.parsedPath!.path[idx].values = orig.slice();
+        // translate using force=true to move all coords
+        this.parsedPath!.path[idx].translate(dx, dy, true);
+      });
+
+      // refresh positions and notify change
+      this.parsedPath.refreshAbsolutePositions();
+      this.afterModelChange.emit();
+        this.selectedIndicesChange.emit(this.selectedIndices);
+
+        return;
+      }
+
+    // fallback: previous logic for images, points and panning
     if (this.draggedPoint || this.draggedEvt || this.draggedImage) {
 
       if (!this.dragWithoutClick && event instanceof MouseEvent && event.buttons === 0) {
@@ -372,7 +553,12 @@ export class CanvasComponent implements OnInit, OnChanges, AfterViewInit {
     }
   }
 
-	setCursorPosition(location?: {x: number, y: number, decimals?: number}) {
-		this.cursorPosition.emit(location);
-	}
+  getPathString(idx: number): string {
+    if (!this.parsedPath || !this.parsedPath.path || !this.parsedPath.path[idx]) return '';
+    return this.parsedPath.path[idx].asStandaloneString();
+  }
+
+  setCursorPosition(location?: {x: number, y: number, decimals?: number}) {
+    this.cursorPosition.emit(location);
+  }
 }
