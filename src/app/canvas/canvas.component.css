@@ -122,6 +122,18 @@ circle.image-control {
     fill: rgb(0, 174, 255);
 }
 
+/* Selection rectangle and selected items */
+.selection-rect {
+    fill: none;
+    stroke: rgba(255,255,255,0.9);
+    stroke-width: 1px;
+}
+
+path.selected {
+    stroke: #FFD54F; /* amber highlight for multiple selection */
+    fill: none;
+}
+
 .image-control.horizontal {
     cursor: ns-resize;
 }
