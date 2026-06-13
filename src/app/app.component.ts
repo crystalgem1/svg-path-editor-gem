@@ -70,11 +70,17 @@ export class AppComponent implements AfterViewInit {
   draggedPoint: SvgPoint | null = null;
   focusedItem: SvgItem | null = null;
   hoveredItem: SvgItem | null = null;
+
+  // Selection from canvas
+  selectedIndices: number[] = [];
+
+  // Clipboard for copy/paste (store absolute positions for cursor paste)
+  clipboard: { type: string, values: number[], absX: number, absY: number }[] = [];
   wasCanvasDragged = false;
   draggedIsNew = false;
   dragging = false;
-	cursorPosition?: Point & {decimals?: number};
-	hoverPosition?: Point;
+ 	cursorPosition?: Point & {decimals?: number};
+ 	hoverPosition?: Point;
 
   // Images
   images: Image[] = [];
@@ -106,6 +112,15 @@ export class AppComponent implements AfterViewInit {
   @HostListener('document:keydown', ['$event']) onKeyDown($event: KeyboardEvent) {
     const tag = $event.target instanceof Element ? $event.target.tagName : null;
     if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      // Copy / Cut / Paste / Select All / Duplicate
+      if (($event.metaKey || $event.ctrlKey) && !$event.altKey) {
+        const k = $event.key.toLowerCase();
+        if (k === 'c') { this.copySelection(); $event.preventDefault(); return; }
+        if (k === 'x') { this.cutSelection(); $event.preventDefault(); return; }
+        if (k === 'v') { this.pasteSelection(); $event.preventDefault(); return; }
+        if (k === 'a') { this.selectAll(); $event.preventDefault(); return; }
+        if (k === 'd') { this.duplicateSelection(); $event.preventDefault(); return; }
+      }
       if ($event.shiftKey && ($event.metaKey || $event.ctrlKey) && $event.key.toLowerCase() === KEYBOARD.KEYS.UNDO) {
         this.redo();
         $event.preventDefault();
@@ -175,13 +190,13 @@ export class AppComponent implements AfterViewInit {
     }
   }
 
-	setCursorPosition(position?: Point & {decimals?: number}) {
-		this.cursorPosition = position;
-	}
+ 	setCursorPosition(position?: Point & {decimals?: number}) {
+ 		this.cursorPosition = position;
+ 	}
 
-	setHoverPosition(position?: Point) {
-		this.hoverPosition = position;
-	}
+ 	setHoverPosition(position?: Point) {
+ 		this.hoverPosition = position;
+ 	}
 
   setHistoryDisabled(value: boolean) {
     this.historyDisabled = value;
@@ -301,262 +316,3 @@ export class AppComponent implements AfterViewInit {
       }
     }
   }
-
-  zoomAuto() {
-    if (this.cfg.viewPortLocked) {
-      return;
-    }
-    const bbox = browserComputePathBoundingBox(this.rawPath);
-
-    const k = this.canvasHeight / this.canvasWidth;
-    let w = bbox.width + 2;
-    let h = bbox.height + 2;
-    if (k < h / w) {
-      w = h / k;
-    } else {
-      h = k * w;
-    }
-
-    this.updateViewPort(
-      bbox.x - 1,
-      bbox.y - 1,
-      w,
-      h
-    );
-  }
-
-  scale(x: number, y: number) {
-    this.parsedPath.scale(1 * x, 1 * y);
-    this.scaleX = 1;
-    this.scaleY = 1;
-    this.afterModelChange();
-  }
-
-  translate(x: number, y: number) {
-    this.parsedPath.translate(1 * x, 1 * y);
-    this.translateX = 0;
-    this.translateY = 0;
-    this.afterModelChange();
-  }
-
-  rotate(x: number, y: number, angle: number) {
-    this.parsedPath.rotate(1 * x, 1 * y, 1 * angle);
-    this.afterModelChange();
-  }
-
-  setRelative(rel: boolean) {
-    this.parsedPath.setRelative(rel);
-    this.afterModelChange();
-  }
-
-  reverse() {
-    reversePath(this.parsedPath);
-    this.afterModelChange();
-  }
-
-  optimize() {
-    optimizePath(this.parsedPath, {
-      removeUselessCommands: true,
-      useHorizontalAndVerticalLines: true,
-      useRelativeAbsolute: true,
-      useReverse: true,
-      useShorthands: true
-    });
-    this.cfg.minifyOutput=true;
-    this.afterModelChange();
-  }
-
-  setValue(item: SvgItem, idx: number, val: number) {
-    if (!isNaN(val)) {
-      item.values[idx] = val;
-      this.parsedPath.refreshAbsolutePositions();
-      this.afterModelChange();
-    }
-  }
-
-  delete(item: SvgItem) {
-    this.focusedItem = null;
-    this.parsedPath.delete(item);
-    this.afterModelChange();
-  }
-
-  useAsOrigin(item: SvgItem, subpathOnly?: boolean) {
-    const idx = this.parsedPath.path.indexOf(item);
-    changePathOrigin(this.parsedPath, idx, subpathOnly);
-    this.afterModelChange();
-    this.focusedItem = null;
-  }
-
-  reverseSubPath(item: SvgItem) {
-    const idx = this.parsedPath.path.indexOf(item);
-    reversePath(this.parsedPath, idx);
-    this.afterModelChange();
-    this.focusedItem = null;
-  }
-
-  afterModelChange() {
-    this.reloadPoints();
-    this.rawPath = this.parsedPath.asString(4, this.cfg.minifyOutput);
-  }
-
-  roundValues(decimals: number) {
-    this.reloadPath(this.parsedPath.asString(decimals, this.cfg.minifyOutput));
-  }
-
-  canDelete(item: SvgItem): boolean {
-    const idx = this.parsedPath.path.indexOf(item);
-    return idx > 0;
-  }
-  canInsertAfter(item: SvgItem | null, type: SvgCommandType): boolean {
-    let previousType: SvgCommandType | null = null;
-    if (item !== null) {
-      previousType = item.getType().toUpperCase() as SvgCommandType;
-    } else if (this.parsedPath.path.length > 0) {
-      previousType = this.parsedPath.path[this.parsedPath.path.length - 1].getType().toUpperCase() as SvgCommandType;
-    }
-    if (!previousType) {
-      return type !== 'Z';
-    }
-    if (previousType === 'M') {
-      return type !== 'M' && type !== 'Z' && type !== 'T' && type !== 'S';
-    }
-    if (previousType === 'Z') {
-      return type !== 'Z' && type !== 'T' && type !== 'S';
-    }
-    if (previousType === 'C' || previousType === 'S' ) {
-      return type !== 'T';
-    }
-    if (previousType === 'Q' || previousType === 'T' ) {
-      return type !== 'S';
-    }
-    return type !== 'T' && type !== 'S';
-  }
-  canConvert(item: SvgItem, to: SvgCommandType): boolean {
-    const idx = this.parsedPath.path.indexOf(item) ;
-    if (idx === 0) {
-      return false;
-    }
-    if (idx > 0) {
-      return this.canInsertAfter(this.parsedPath.path[idx - 1], to);
-    }
-    return false;
-  }
-  canUseAsOrigin(item: SvgItem): boolean {
-    return item.getType().toUpperCase() !== 'Z'
-      && this.parsedPath.path.indexOf(item) > 1;
-  }
-
-  hasSubPaths(): boolean {
-    let moveCount = 0;
-    for(const command of this.parsedPath.path) {
-      if(command.getType(true) === 'M') {
-        moveCount ++;
-        if(moveCount == 2) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  getTooltip(item: SvgItem, idx: number): string {
-    const labels: Record<SvgCommandTypeAny, string[]> = {
-      'M': ['x', 'y'],
-      'm': ['dx', 'dy'],
-      'L': ['x', 'y'],
-      'l': ['dx', 'dy'],
-      'V': ['y'],
-      'v': ['dy'],
-      'H': ['x'],
-      'h': ['dx'],
-      'C': ['x1', 'y1', 'x2', 'y2', 'x', 'y'],
-      'c': ['dx1', 'dy1', 'dx2', 'dy2', 'dx', 'dy'],
-      'S': ['x2', 'y2', 'x', 'y'],
-      's': ['dx2', 'dy2', 'dx', 'dy'],
-      'Q': ['x1', 'y1', 'x', 'y'],
-      'q': ['dx1', 'dy1', 'dx', 'dy'],
-      'T': ['x', 'y'],
-      't': ['dx', 'dy'],
-      'A': ['rx', 'ry', 'x-axis-rotation', 'large-arc-flag', 'sweep-flag', 'x', 'y'],
-      'a': ['rx', 'ry', 'x-axis-rotation', 'large-arc-flag', 'sweep-flag', 'dx', 'dy'],
-      'Z': [],
-      'z': []
-    };
-    const commandType = item.getType() as SvgCommandTypeAny;
-    return labels[commandType][idx];
-  }
-
-  openPath(newPath: string, name: string): void {
-    this.pathName = name;
-    this.history = [];
-    this.historyCursor = -1;
-    this.reloadPath(newPath, true);
-  }
-
-  reloadPath(newPath: string, autozoom = false): void {
-    this.hoveredItem = null;
-    this.focusedItem = null;
-    this.rawPath = newPath;
-    this.invalidSyntax = false;
-    try {
-      this.parsedPath = new SvgPath(this.rawPath);
-      this.reloadPoints();
-      if (autozoom) {
-        this.zoomAuto();
-      }
-    } catch (e) {
-      this.invalidSyntax = true;
-      if (!this.parsedPath) {
-        this.parsedPath = new SvgPath('');
-      }
-    }
-  }
-
-  reloadPoints(): void {
-    this.targetPoints = this.parsedPath.targetLocations();
-    this.controlPoints = this.parsedPath.controlLocations();
-  }
-
-  toggleLeftPanel(): void {
-    this.isLeftPanelOpened = !this.isLeftPanelOpened;
-  }
-
-  deleteImage(image: Image): void {
-    this.images.splice(this.images.indexOf(image), 1);
-    this.focusedImage = null;
-  }
-
-  addImage(newImage: Image): void {
-    this.focusedImage = newImage;
-    this.images.push(newImage);
-  }
-
-  cancelAddImage(): void {
-    if(this.images.length === 0) {
-      this.isEditingImages = false;
-      this.focusedImage = null;
-    }
-  }
-
-  toggleImageEditing(upload: UploadImageComponent): void {
-    this.isEditingImages = !this.isEditingImages;
-    this.focusedImage = null;
-    this.focusedItem = null;
-    if (this.isEditingImages && this.images.length === 0) {
-      upload.openDialog();
-    }
-  }
-
-  focusItem(it: SvgItem | null): void {
-    if(it !== this.focusedItem) {
-      this.focusedItem = it;
-      if(this.focusedItem) {
-        const idx = this.parsedPath.path.indexOf(this.focusedItem);
-        document.getElementById(`svg_command_row_${idx}`)?.scrollIntoView({
-          behavior: 'smooth',
-          block: 'nearest'
-        });
-      }
-    }
-  }
-}
